@@ -15,7 +15,7 @@ jobs:
       - name: Scarica il codice
         uses: actions/checkout@v4
 
-      - name: Configura Python
+      - name: Installa Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -23,8 +23,9 @@ jobs:
       - name: Installa librerie
         run: pip install -r requirements.txt
 
-      - name: Avvia il bot
+      - name: Invia il Santo del giorno
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: python bot.py
