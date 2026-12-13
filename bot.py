@@ -8,44 +8,86 @@ from html import unescape
 
 TOKEN = os.environ["DISCORD_TOKEN"]
 CHANNEL_ID = int(os.environ["CHANNEL_ID"])
+FORCE_SEND = os.getenv("FORCE_SEND", "false") == "true"
 
-# Controlla l'ora italiana
+# Ora italiana
 now = datetime.now(ZoneInfo("Europe/Rome"))
 
-# Alle 08:00 invia il messaggio.
-# FORCE_SEND permette di fare una prova manuale.
-if now.hour != 8 and os.getenv("FORCE_SEND") != "true":
-    print("Non sono ancora le 08:00. Nessun messaggio inviato.")
+if now.hour != 8 and not FORCE_SEND:
+    print("Non sono ancora le 08:00 italiane.")
     raise SystemExit(0)
 
-# Recupera il Santo del giorno
-oggi = now.date().isoformat()
+# Recupera i dati dal sito
 url = "https://www.santodelgiorno.it/santi.json"
-
 response = requests.get(
     url,
-    params={"data": oggi},
-    timeout=20
+    params={"data": now.strftime("%Y-%m-%d")},
+    headers={"User-Agent": "SantoDelGiornoDiscordBot/1.0"},
+    timeout=30
 )
 response.raise_for_status()
-santi = response.json()
+data = response.json()
+
+# Cerca i dati del santo anche se il sito
+# restituisce i risultati dentro una struttura annidata.
+def trova_santi(obj):
+    risultati = []
+
+    if isinstance(obj, list):
+        for elemento in obj:
+            risultati.extend(trova_santi(elemento))
+
+    elif isinstance(obj, dict):
+        nome = (
+            obj.get("nome")
+            or obj.get("name")
+            or obj.get("santo")
+        )
+
+        if nome:
+            risultati.append(obj)
+        else:
+            for valore in obj.values():
+                risultati.extend(trova_santi(valore))
+
+    return risultati
+
+
+santi = trova_santi(data)
 
 if not santi:
-    raise Exception("Nessun santo trovato per oggi!")
+    raise Exception(
+        "Non riesco a trovare i santi nei dati ricevuti: "
+        + str(data)[:1000]
+    )
 
-# Seleziona il santo principale
-santo = next(
-    (s for s in santi if s.get("default") == "1"),
-    santi[0]
-)
+# Seleziona il primo santo disponibile
+santo = santi[0]
 
-nome = unescape(santo["nome"])
-tipologia = unescape(santo.get("tipologia", ""))
-descrizione = unescape(santo.get("descrizione", ""))
+nome = unescape(str(
+    santo.get("nome")
+    or santo.get("name")
+    or santo.get("santo")
+))
 
-# Crea il messaggio Discord
+descrizione = unescape(str(
+    santo.get("descrizione")
+    or santo.get("description")
+    or santo.get("agiografia")
+    or "Scopri di più sul santo di oggi."
+))
+
+tipologia = unescape(str(
+    santo.get("tipologia")
+    or santo.get("categoria")
+    or santo.get("tipo")
+    or "Santo del giorno"
+))
+
+# Crea il client Discord
 intents = discord.Intents.none()
 client = discord.Client(intents=intents)
+
 
 @client.event
 async def on_ready():
@@ -60,18 +102,29 @@ async def on_ready():
 
         embed.add_field(
             name="Ricorrenza",
-            value=tipologia or "Santo del giorno",
+            value=tipologia[:1000],
+            inline=False
+        )
+
+        embed.add_field(
+            name="Data",
+            value=now.strftime("%d/%m/%Y"),
             inline=True
         )
 
         embed.set_footer(
-            text=f"Calendario: {oggi} • Fonte: santodelgiorno.it"
+            text="Fonte: santodelgiorno.it"
         )
 
         await canale.send(embed=embed)
-        print(f"Messaggio inviato: {nome}")
+        print(f"Messaggio inviato correttamente: {nome}")
+
+    except Exception as errore:
+        print(f"ERRORE DURANTE L'INVIO: {errore}")
+        raise
 
     finally:
         await client.close()
+
 
 client.run(TOKEN)
