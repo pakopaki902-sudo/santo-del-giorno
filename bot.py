@@ -1,7 +1,8 @@
 
 import os
-import discord
+import re
 import requests
+import discord
 
 from bs4 import BeautifulSoup
 from datetime import datetime
@@ -11,13 +12,16 @@ TOKEN = os.environ["DISCORD_TOKEN"]
 CHANNEL_ID = int(os.environ["CHANNEL_ID"])
 FORCE_SEND = os.getenv("FORCE_SEND", "false") == "true"
 
+# Data italiana
 oggi = datetime.now(ZoneInfo("Europe/Rome"))
 
 if oggi.hour != 8 and not FORCE_SEND:
     print("Non sono ancora le 08:00.")
     raise SystemExit(0)
 
-URL = "https://www.chiesacattolica.it/santo-del-giorno/"
+# URL specifico per la data odierna
+data = oggi.strftime("%Y%m%d")
+URL = f"https://www.chiesacattolica.it/santo-del-giorno/?data-liturgia={data}"
 
 response = requests.get(
     URL,
@@ -28,31 +32,38 @@ response.raise_for_status()
 
 soup = BeautifulSoup(response.text, "html.parser")
 
-# Trova il titolo principale
-titolo_elemento = soup.find("h1")
+# Trova il titolo del santo
+h1 = soup.find("h1")
 
-if not titolo_elemento:
+if not h1:
     raise Exception("Titolo del santo non trovato.")
 
-titolo = titolo_elemento.get_text(" ", strip=True)
+titolo = h1.get_text(" ", strip=True)
 
-# Trova la descrizione del Martirologio
+# Cerca la sezione Dal Martirologio
 descrizione = None
 
-for intestazione in soup.find_all(["h2", "h3"]):
-    if "Dal Martirologio" in intestazione.get_text(" ", strip=True):
-        paragrafo = intestazione.find_next("p")
+for heading in soup.find_all(["h2", "h3", "h4"]):
+    testo = " ".join(heading.get_text(" ", strip=True).split())
+
+    if "dal martirologio" in testo.lower():
+        paragrafo = heading.find_next("p")
+
         if paragrafo:
             descrizione = paragrafo.get_text(" ", strip=True)
             break
 
 if not descrizione:
-    raise Exception("Descrizione del santo non trovata.")
+    raise Exception(
+        "Descrizione non trovata. "
+        f"Titolo trovato: {titolo}. "
+        f"URL: {URL}"
+    )
 
-print("Santo trovato:", titolo)
-print("Descrizione:", descrizione)
+print("SANTO:", titolo)
+print("DESCRIZIONE:", descrizione)
 
-# Collegamento Discord
+# Crea il collegamento Discord
 intents = discord.Intents.none()
 client = discord.Client(intents=intents)
 
@@ -62,8 +73,8 @@ async def on_ready():
         canale = await client.fetch_channel(CHANNEL_ID)
 
         embed = discord.Embed(
-            title="🙏 Santo del giorno",
-            description=f"**{titolo}**\n\n{descrizione}",
+            title="🙏 Il Santo del Giorno",
+            description=f"**{titolo}**\n\n{descrizione[:3500]}",
             color=discord.Color.gold(),
             url=URL
         )
@@ -79,7 +90,12 @@ async def on_ready():
         )
 
         await canale.send(embed=embed)
-        print("MESSAGGIO INVIATO!")
+
+        print("MESSAGGIO INVIATO CORRETTAMENTE!")
+
+    except Exception as errore:
+        print("ERRORE DISCORD:", errore)
+        raise
 
     finally:
         await client.close()
