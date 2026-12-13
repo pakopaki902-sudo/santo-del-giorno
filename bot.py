@@ -1,90 +1,111 @@
 
 import os
+import re
 import requests
 import discord
+
+from bs4 import BeautifulSoup
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from html import unescape
+from urllib.parse import urljoin
 
 TOKEN = os.environ["DISCORD_TOKEN"]
 CHANNEL_ID = int(os.environ["CHANNEL_ID"])
+
 FORCE_SEND = os.getenv("FORCE_SEND", "false") == "true"
 
-# Ora italiana
-now = datetime.now(ZoneInfo("Europe/Rome"))
+# Data italiana
+oggi = datetime.now(ZoneInfo("Europe/Rome"))
 
-if now.hour != 8 and not FORCE_SEND:
-    print("Non sono ancora le 08:00 italiane.")
+if oggi.hour != 8 and not FORCE_SEND:
+    print("Non sono ancora le 08:00.")
     raise SystemExit(0)
 
-# Recupera i dati dal sito
-url = "https://www.santodelgiorno.it/santi.json"
-response = requests.get(
-    url,
-    params={"data": now.strftime("%Y-%m-%d")},
-    headers={"User-Agent": "SantoDelGiornoDiscordBot/1.0"},
-    timeout=30
+URL = (
+    "https://vaticanstate.va/it/component/content/"
+    "category/santo-del-giorno.html?Itemid=312"
 )
+
+mesi = [
+    "gennaio", "febbraio", "marzo", "aprile",
+    "maggio", "giugno", "luglio", "agosto",
+    "settembre", "ottobre", "novembre", "dicembre"
+]
+
+giorno = oggi.day
+mese = mesi[oggi.month - 1]
+
+session = requests.Session()
+session.headers.update({
+    "User-Agent": "Mozilla/5.0 SantoDelGiornoBot/1.0"
+})
+
+# Legge l'archivio del Vaticano
+response = session.get(URL, timeout=30)
 response.raise_for_status()
-data = response.json()
 
-# Cerca i dati del santo anche se il sito
-# restituisce i risultati dentro una struttura annidata.
-def trova_santi(obj):
-    risultati = []
+soup = BeautifulSoup(response.text, "html.parser")
 
-    if isinstance(obj, list):
-        for elemento in obj:
-            risultati.extend(trova_santi(elemento))
+articolo_url = None
+titolo = None
 
-    elif isinstance(obj, dict):
-        nome = (
-            obj.get("nome")
-            or obj.get("name")
-            or obj.get("santo")
-        )
+# Cerca l'articolo che corrisponde alla data odierna
+for link in soup.find_all("a", href=True):
+    testo = " ".join(link.get_text(" ", strip=True).split())
 
-        if nome:
-            risultati.append(obj)
-        else:
-            for valore in obj.values():
-                risultati.extend(trova_santi(valore))
-
-    return risultati
-
-
-santi = trova_santi(data)
-
-if not santi:
-    raise Exception(
-        "Non riesco a trovare i santi nei dati ricevuti: "
-        + str(data)[:1000]
+    match = re.match(
+        r"(\d{1,2})(?:°|º)?\s+([a-zàèéìòù]+)\s*:",
+        testo,
+        re.IGNORECASE
     )
 
-# Seleziona il primo santo disponibile
-santo = santi[0]
+    if match:
+        giorno_link = int(match.group(1))
+        mese_link = match.group(2).lower()
 
-nome = unescape(str(
-    santo.get("nome")
-    or santo.get("name")
-    or santo.get("santo")
-))
+        if giorno_link == giorno and mese_link == mese:
+            articolo_url = urljoin(URL, link["href"])
+            titolo = testo
+            break
 
-descrizione = unescape(str(
-    santo.get("descrizione")
-    or santo.get("description")
-    or santo.get("agiografia")
-    or "Scopri di più sul santo di oggi."
-))
+if not articolo_url:
+    raise Exception(
+        f"Non trovo il santo del {giorno} {mese} "
+        "nell'archivio del Vaticano."
+    )
 
-tipologia = unescape(str(
-    santo.get("tipologia")
-    or santo.get("categoria")
-    or santo.get("tipo")
-    or "Santo del giorno"
-))
+# Apre l'articolo completo
+pagina = session.get(articolo_url, timeout=30)
+pagina.raise_for_status()
 
-# Crea il client Discord
+articolo = BeautifulSoup(pagina.text, "html.parser")
+
+contenitore = (
+    articolo.select_one(".com-content-article")
+    or articolo.select_one(".item-page")
+    or articolo.find("article")
+)
+
+if not contenitore:
+    raise Exception("Non riesco a trovare il testo dell'articolo.")
+
+h1 = contenitore.find("h1")
+if h1:
+    titolo = h1.get_text(" ", strip=True)
+
+# Estrae la descrizione
+paragrafi = contenitore.find_all("p")
+
+descrizione = "\n\n".join(
+    p.get_text(" ", strip=True)
+    for p in paragrafi
+    if p.get_text(" ", strip=True)
+)
+
+if not descrizione:
+    raise Exception("Descrizione del santo non trovata.")
+
+# Crea il messaggio Discord
 intents = discord.Intents.none()
 client = discord.Client(intents=intents)
 
@@ -96,31 +117,27 @@ async def on_ready():
 
         embed = discord.Embed(
             title="🙏 Il Santo del Giorno",
-            description=f"**{nome}**\n\n{descrizione[:3500]}",
-            color=discord.Color.gold()
+            description=f"**{titolo}**\n\n{descrizione[:3500]}",
+            color=discord.Color.gold(),
+            url=articolo_url
         )
 
         embed.add_field(
-            name="Ricorrenza",
-            value=tipologia[:1000],
-            inline=False
-        )
-
-        embed.add_field(
-            name="Data",
-            value=now.strftime("%d/%m/%Y"),
+            name="📅 Data",
+            value=oggi.strftime("%d/%m/%Y"),
             inline=True
         )
 
         embed.set_footer(
-            text="Fonte: santodelgiorno.it"
+            text="Fonte ufficiale: Vaticanstate.va"
         )
 
         await canale.send(embed=embed)
-        print(f"Messaggio inviato correttamente: {nome}")
+
+        print("Messaggio inviato correttamente!")
 
     except Exception as errore:
-        print(f"ERRORE DURANTE L'INVIO: {errore}")
+        print("Errore Discord:", errore)
         raise
 
     finally:
